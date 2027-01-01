@@ -209,13 +209,16 @@ final class Screen: NSView, NSWindowDelegate, NSApplicationDelegate {
         if s.hasPrefix("reveal ") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: String(s.dropFirst(7)))]); return }
         if s.hasPrefix("askurl") {
             let f = s.split(separator: Character("\0"), omittingEmptySubsequences: false).map(String.init)
-            if f.count == 3, let url = URL(string: f[2]) {
+            if f.count == 3, let window, let url = URL(string: f[2]) {
                 let a = NSAlert()
                 a.messageText = f[1]
                 a.informativeText = String(f[2].prefix(300))
                 a.addButton(withTitle: "Open")
                 a.addButton(withTitle: "Cancel")
-                if a.runModal() == .alertFirstButtonReturn { NSWorkspace.shared.open(url) }
+                // The device can end, or somebody can quit, while the question is open.
+                a.window.preventsApplicationTerminationWhenModal = false
+                // Pictures and sound come over the main queue, so nothing here may wait for the answer.
+                a.beginSheetModal(for: window) { if $0 == .alertFirstButtonReturn { NSWorkspace.shared.open(url) } }
             }
             return
         }
@@ -548,6 +551,10 @@ if CommandLine.arguments.contains("--test") {
     _ = screen.listen()
     expect(screen.queued == 0, "sound that is never played keeps out what comes next")
     screen.hush()
+    // Pictures and sound go on behind the question before a page opens.
+    DispatchQueue.main.async { expect(app.modalWindow == nil, "a question stops everything until it is answered") }
+    screen.handle("askurl\0Open?\0http://localhost:9/")
+    RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.1))
     buf.deallocate()
     print("Frame tests OK"); exit(0)
 }
