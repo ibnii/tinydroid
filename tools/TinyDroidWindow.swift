@@ -119,10 +119,13 @@ final class Screen: NSView, NSWindowDelegate, NSApplicationDelegate {
         let k = min(zoom, room.width * 0.9 / CGFloat(w), room.height * 0.85 / CGFloat(h))
         return NSSize(width: max(1, (CGFloat(w) * k).rounded()), height: max(1, (CGFloat(h) * k).rounded()))
     }
-    func shape(_ w: Int, _ h: Int, from old: (Int, Int)) {
-        guard let window else { return }
+    // The device that the window has the shape of. In full screen the device may turn, and the window follows when it comes back.
+    var shaped = (0, 0)
+    func shape() {
+        let (w, h) = (Int(size.width), Int(size.height))
+        guard let window, !isFull, shaped != (w, h) else { return }
         let room = (window.screen ?? NSScreen.main)?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        let size = Screen.shapeSize(w, h, from: old, content: window.contentRect(forFrameRect: window.frame).size, room: room.size)
+        let size = Screen.shapeSize(w, h, from: shaped, content: window.contentRect(forFrameRect: window.frame).size, room: room.size)
         let before = window.frame
         window.setContentSize(size)
         window.contentAspectRatio = NSSize(width: w, height: h)
@@ -131,6 +134,7 @@ final class Screen: NSView, NSWindowDelegate, NSApplicationDelegate {
         let x = min(max(before.midX - after.width / 2, room.minX), room.maxX - after.width)
         let y = min(max(before.midY - after.height / 2, room.minY), room.maxY - after.height)
         window.setFrameOrigin(NSPoint(x: x, y: y))
+        shaped = (w, h)
     }
     // A surface that can be written to, with everything in it that the one in front has. There are two: the window server may still read the one that is not in front, and then this waits a moment for it instead of taking another few megabytes.
     func back() -> Int? {
@@ -305,10 +309,9 @@ final class Screen: NSView, NSWindowDelegate, NSApplicationDelegate {
             let w = Int(h[0]), height = Int(h[1]), x = Int(h[2]), y = Int(h[3]), width = Int(h[4]), rows = Int(h[5])
             guard w > 0, height > 0, w * height <= 4194304, width > 0, rows > 0, x >= 0, y >= 0, x + width <= w, y + rows <= height else { return false }
             if Int(size.width) != w || Int(size.height) != height || front < 0 {
-                let old = (Int(size.width), Int(size.height))
                 sheets = []; front = -1
                 size = NSSize(width: w, height: height)
-                shape(w, height, from: old)
+                shape()
                 NSLog("Frame %dx%d", w, height)
             }
             guard let i = back() else { return false }
@@ -440,8 +443,10 @@ final class Screen: NSView, NSWindowDelegate, NSApplicationDelegate {
         }
         NSApp.mainMenu = main
     }
-    func windowDidEnterFullScreen(_ notification: Notification) { isFull = true; send("full 1") }
-    func windowDidExitFullScreen(_ notification: Notification) { isFull = false; send("full 0") }
+    func windowWillEnterFullScreen(_ notification: Notification) { isFull = true }
+    func windowDidEnterFullScreen(_ notification: Notification) { send("full 1") }
+    func windowDidExitFullScreen(_ notification: Notification) { isFull = false; shape(); send("full 0") }
+    func windowDidFailToEnterFullScreen(_ window: NSWindow) { isFull = false; shape(); send("full 0") }
     func windowWillClose(_ notification: Notification) { if !closing { closing = true; send("close") } }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         if quitting || link == nil { return .terminateNow }
@@ -525,6 +530,19 @@ if CommandLine.arguments.contains("--test") {
     precondition(top[1].submenu?.items.first?.keyEquivalentModifierMask.contains(.command) == true)
     precondition(top[2].submenu?.items.first?.keyEquivalent == "v")
     func expect(_ good: Bool, _ what: String) { if !good { print("FAILED: " + what); exit(1) } }
+    // In full screen the device may turn: the window keeps its size there, and has the new shape when it comes back.
+    let turning = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 400), styleMask: [.titled, .resizable], backing: .buffered, defer: true)
+    turning.isReleasedWhenClosed = false
+    turning.contentView = screen; turning.delegate = screen
+    func inside() -> NSSize { turning.contentRect(forFrameRect: turning.frame).size }
+    precondition(screen.frameData(header(1, 2, 0, 0, 1, 2)))
+    let upright1 = inside(), note = Notification(name: NSWindow.willEnterFullScreenNotification, object: turning)
+    turning.delegate?.windowWillEnterFullScreen?(note)
+    turning.delegate?.windowDidEnterFullScreen?(note)
+    precondition(screen.frameData(header(2, 1, 0, 0, 2, 1)))
+    expect(inside() == upright1, "a turn in full screen changes the size of the window: \(inside())")
+    turning.delegate?.windowDidExitFullScreen?(note)
+    expect(inside() == NSSize(width: upright1.height, height: upright1.width), "the window comes back from full screen in the old shape: \(inside())")
     // An engine that macOS has stopped never says that it has played what it got. That must not keep out what comes next.
     screen.audio = AVAudioEngine(); screen.player = AVAudioPlayerNode(); screen.queued = 9615
     _ = screen.listen()
