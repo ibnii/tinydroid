@@ -64,13 +64,20 @@ final class Screen: NSView, NSWindowDelegate {
                 if t == "pick" { self.pick() } else if t == "more" { self.more() }
             case .success(.data(let d)):
                 if d.count >= 4 && d[0] == 0 && d[1] == 0 { self.sound(d) }
-                else if self.frameData(d) { self.needsDisplay = true; self.send("ok") }
+                else if self.frameData(d) { self.needsDisplay = true; self.taken() }
                 else { NSLog("Invalid frame"); s.cancel(); return }
             default: break
             }
             self.receive(s)
         }}
     }
+    // The device draws the next picture when it hears that this one was taken. Nobody sees a minimised window, so it hears that when the window is open again.
+    var owed = false
+    func taken() {
+        owed = window?.isMiniaturized == true
+        if !owed { send("ok") }
+    }
+    func windowDidDeminiaturize(_ notification: Notification) { if owed { taken() } }
     // Files go to the device in pieces, each one when the last one is written.
     var files: [URL] = []
     var file: FileHandle?
@@ -245,6 +252,16 @@ if CommandLine.arguments.contains("--test") {
     precondition(screen.bitmap!.bitmapData![12] == 4)
     precondition(screen.frameData(packet([0x20002,0x10001,0x10001,0x80000001,9])))
     precondition(screen.bitmap!.bitmapData![12] == 9 && screen.bitmap!.bitmapData![8] == 3)
+    final class Small: NSWindow { var small = true; override var isMiniaturized: Bool { small } }
+    let dock = Small(contentRect:screen.frame,styleMask:.miniaturizable,backing:.buffered,defer:true)
+    dock.contentView = screen; dock.delegate = screen
+    screen.taken()
+    precondition(screen.owed, "a minimised window asks for the next picture")
+    dock.small = false
+    NotificationCenter.default.post(name:NSWindow.didDeminiaturizeNotification,object:dock)
+    precondition(!screen.owed, "a window that is open again still waits with its answer")
+    screen.taken()
+    precondition(!screen.owed, "an open window does not ask for the next picture")
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent("tinydroid-\(getpid())")
     try! FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true)
     let some = ["a.APK","b.txt","c.xapk"].map { dir.appendingPathComponent($0) }
