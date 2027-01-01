@@ -249,26 +249,33 @@ final class Screen: NSView, NSWindowDelegate, NSApplicationDelegate {
         return true
     }
     // The engine takes memory and processor time, so it exists only while something is heard.
-    var heard = 0, deaf = false
+    var heard = 0, retry = 0.0
     func listen() -> Bool {
         if let a = audio, a.isRunning { return true }
-        if deaf { return false }
-        if audio == nil {
-            let a = AVAudioEngine(), p = AVAudioPlayerNode(), f = AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 2)!
-            a.attach(p)
-            a.connect(p, to: a.mainMixerNode, format: f)
-            audio = a; player = p; format = f
-        }
-        do { try audio!.start(); player!.play(); return true }
-        catch { NSLog("Audio: %@", error.localizedDescription); deaf = true; audio = nil; player = nil; format = nil; return false }
+        // macOS stops the engine when the output changes, and what was queued in it is never reported as played.
+        hush()
+        let now = ProcessInfo.processInfo.systemUptime
+        if now < retry { return false }
+        let a = AVAudioEngine(), p = AVAudioPlayerNode(), f = AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 2)!
+        a.attach(p)
+        a.connect(p, to: a.mainMixerNode, format: f)
+        do { try a.start() }
+        catch { NSLog("Audio: %@", error.localizedDescription); retry = now + 2; return false }
+        p.play()
+        audio = a; player = p; format = f
+        return true
+    }
+    func hush() {
+        player?.stop()
+        audio?.stop()
+        audio = nil; player = nil; format = nil
+        queued = 0
     }
     func quiet() {
         let last = heard
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
             guard let self, self.heard == last, self.queued == 0 else { return }
-            self.player?.stop()
-            self.audio?.stop()
-            self.audio = nil; self.player = nil; self.format = nil
+            self.hush()
         }
     }
     func sound(_ d: Data) {
@@ -288,7 +295,7 @@ final class Screen: NSView, NSWindowDelegate, NSApplicationDelegate {
         }
         queued += n
         heard += 1
-        player.scheduleBuffer(b) { DispatchQueue.main.async { [weak self] in guard let self else { return }; self.queued -= n; if self.queued == 0 { self.quiet() } } }
+        player.scheduleBuffer(b) { [weak self, weak player] in DispatchQueue.main.async { guard let self, let player, player === self.player else { return }; self.queued -= n; if self.queued == 0 { self.quiet() } } }
     }
     // One picture: where it changed in the device, read from the memory both have open.
     func frameData(_ d: Data) -> Bool {
@@ -517,6 +524,12 @@ if CommandLine.arguments.contains("--test") {
     precondition(top[1].submenu?.items.first?.keyEquivalent == "o")
     precondition(top[1].submenu?.items.first?.keyEquivalentModifierMask.contains(.command) == true)
     precondition(top[2].submenu?.items.first?.keyEquivalent == "v")
+    func expect(_ good: Bool, _ what: String) { if !good { print("FAILED: " + what); exit(1) } }
+    // An engine that macOS has stopped never says that it has played what it got. That must not keep out what comes next.
+    screen.audio = AVAudioEngine(); screen.player = AVAudioPlayerNode(); screen.queued = 9615
+    _ = screen.listen()
+    expect(screen.queued == 0, "sound that is never played keeps out what comes next")
+    screen.hush()
     buf.deallocate()
     print("Frame tests OK"); exit(0)
 }
