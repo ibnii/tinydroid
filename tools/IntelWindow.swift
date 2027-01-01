@@ -199,11 +199,17 @@ final class Screen: NSView, NSWindowDelegate {
     }
     var gesture = 0
     var downAt = 0.0
+    var downPoint = NSPoint.zero
     var moved = false
     override func mouseDown(with e: NSEvent) {
-        if area.contains(convert(e.locationInWindow,from:nil)), let p = point(e) { finishTouch(); gesture += 1; pressed = true; moved = false; downAt = ProcessInfo.processInfo.systemUptime; send("t 0 "+p) }
+        if area.contains(convert(e.locationInWindow,from:nil)), let p = point(e) { finishTouch(); gesture += 1; pressed = true; moved = false; downPoint = e.locationInWindow; downAt = ProcessInfo.processInfo.systemUptime; send("t 0 "+p) }
     }
-    override func mouseDragged(with e: NSEvent) { if pressed, let p = point(e) { moved = true; send("t 2 "+p) } }
+    override func mouseDragged(with e: NSEvent) {
+        guard pressed, let p = point(e) else { return }
+        // A hand is never quite still when it clicks, so less than 4 points is no movement.
+        if hypot(e.locationInWindow.x-downPoint.x,e.locationInWindow.y-downPoint.y) >= 4 { moved = true }
+        send("t 2 "+p)
+    }
     override func mouseUp(with e: NSEvent) {
         guard pressed, let p = point(e) else { return }
         pressed = false
@@ -252,6 +258,8 @@ if CommandLine.arguments.contains("--test") {
     func mouse(_ type: NSEvent.EventType, _ x: CGFloat) -> NSEvent { NSEvent.mouseEvent(with:type,location:NSPoint(x:x,y:200),modifierFlags:[],timestamp:0,windowNumber:0,context:nil,eventNumber:0,clickCount:1,pressure:1)! }
     screen.mouseDown(with:mouse(.leftMouseDown,300)); screen.mouseDragged(with:mouse(.leftMouseDragged,200)); screen.mouseUp(with:mouse(.leftMouseUp,100))
     precondition(screen.release == nil, "a finger that has moved rests before it lifts, and loses its speed")
+    screen.mouseDown(with:mouse(.leftMouseDown,300)); screen.mouseDragged(with:mouse(.leftMouseDragged,302)); screen.mouseUp(with:mouse(.leftMouseUp,302))
+    precondition(screen.release != nil, "a short click is over before a game has seen it, because the hand was not quite still")
     screen.mouseDown(with:mouse(.leftMouseDown,300)); screen.mouseUp(with:mouse(.leftMouseUp,300))
     precondition(screen.release != nil, "a short click is over before a game has seen it")
     RunLoop.main.run(until:Date()+0.15)
