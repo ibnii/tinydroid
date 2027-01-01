@@ -199,22 +199,19 @@ final class Screen: NSView, NSWindowDelegate {
     }
     var gesture = 0
     var downAt = 0.0
+    var moved = false
     override func mouseDown(with e: NSEvent) {
-        if area.contains(convert(e.locationInWindow,from:nil)), let p = point(e) { finishTouch(); gesture += 1; pressed = true; downAt = ProcessInfo.processInfo.systemUptime; send("t 0 "+p) }
+        if area.contains(convert(e.locationInWindow,from:nil)), let p = point(e) { finishTouch(); gesture += 1; pressed = true; moved = false; downAt = ProcessInfo.processInfo.systemUptime; send("t 0 "+p) }
     }
-    override func mouseDragged(with e: NSEvent) { if pressed, let p = point(e) { send("t 2 "+p) } }
+    override func mouseDragged(with e: NSEvent) { if pressed, let p = point(e) { moved = true; send("t 2 "+p) } }
     override func mouseUp(with e: NSEvent) {
         guard pressed, let p = point(e) else { return }
         pressed = false
         release = p
-        // Keep a quick click down until the game can sample it on another frame.
+        // A game that looks once per picture has to see a short click. A finger that has moved lifts at once, or it would lose its speed, and the second click of a double click counts only 40 ms after the first one is up.
         let id = gesture
-        let delay = max(0,0.24 - (ProcessInfo.processInfo.systemUptime - downAt))
-        if delay > 0.10 {
-            DispatchQueue.main.asyncAfter(deadline:.now()+0.10) {
-                if self.gesture == id, self.release != nil { self.send("t 2 "+p) }
-            }
-        }
+        let delay = moved ? 0 : 0.05 - (ProcessInfo.processInfo.systemUptime - downAt)
+        if delay <= 0 { finishTouch(); return }
         DispatchQueue.main.asyncAfter(deadline:.now()+delay) { if self.gesture == id { self.finishTouch() } }
     }
     override func scrollWheel(with e: NSEvent) {
@@ -252,6 +249,13 @@ if CommandLine.arguments.contains("--test") {
     let (one, none, two) = (Screen.order([some[0],some[1]]), Screen.order([dir]), Screen.order(some))
     try! FileManager.default.removeItem(at:dir)
     precondition(one == [some[1],some[0]] && none == nil && two == nil)
+    func mouse(_ type: NSEvent.EventType, _ x: CGFloat) -> NSEvent { NSEvent.mouseEvent(with:type,location:NSPoint(x:x,y:200),modifierFlags:[],timestamp:0,windowNumber:0,context:nil,eventNumber:0,clickCount:1,pressure:1)! }
+    screen.mouseDown(with:mouse(.leftMouseDown,300)); screen.mouseDragged(with:mouse(.leftMouseDragged,200)); screen.mouseUp(with:mouse(.leftMouseUp,100))
+    precondition(screen.release == nil, "a finger that has moved rests before it lifts, and loses its speed")
+    screen.mouseDown(with:mouse(.leftMouseDown,300)); screen.mouseUp(with:mouse(.leftMouseUp,300))
+    precondition(screen.release != nil, "a short click is over before a game has seen it")
+    RunLoop.main.run(until:Date()+0.15)
+    precondition(screen.release == nil, "a click is still down when the second one of a double click comes")
     print("Frame tests OK"); exit(0)
 }
 app.setActivationPolicy(.regular)
